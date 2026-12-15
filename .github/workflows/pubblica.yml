@@ -1,0 +1,26 @@
+# Quando si carica un'etichetta v1.0, v1.1... GitHub crea il Setup e lo pubblica fra le Release.
+name: Pubblica
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dipendenze
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller==6.22.3
+          choco install innosetup -y --no-progress
+      - name: Crea il Setup
+        run: .\crea_installer.ps1
+      - name: Pubblica la Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME "dist/PDF Sam Setup.exe" --title "PDF Sam $env:GITHUB_REF_NAME" --notes "Scarica **PDF.Sam.Setup.exe** e aprilo con un doppio clic. I passaggi sono nella [pagina principale](https://github.com/${{ github.repository }}#readme)."

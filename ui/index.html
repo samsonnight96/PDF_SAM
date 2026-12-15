@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>PDF Sam</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="empty">
+<header>
+  <div class="bar" id="filebar">
+    <button id="open" title="Apri (Ctrl+O)"><i>&#xE8E5;</i>Apri</button>
+    <button id="save" class="doc" title="Salva, con note ancora modificabili (Ctrl+S)"><i>&#xE74E;</i>Salva</button>
+    <button id="saveas" class="doc" title="Salva con nome (Ctrl+Maiusc+S)"><i>&#xE792;</i>Salva con nome</button>
+    <button id="print" class="doc" title="Stampa (Ctrl+P)"><i>&#xE749;</i>Stampa</button>
+    <span class="sep doc"></span>
+    <button id="undo" class="doc icon" title="Annulla (Ctrl+Z)" aria-label="Annulla"><i>&#xE7A7;</i></button>
+    <button id="redo" class="doc icon" title="Ripeti (Ctrl+Y)" aria-label="Ripeti"><i>&#xE7A6;</i></button>
+    <span class="sep doc"></span>
+    <button id="zout" class="doc icon" title="Riduci (Ctrl -)" aria-label="Riduci"><i>&#xE71F;</i></button>
+    <button id="zoom" class="doc" title="Adatta alla larghezza (Ctrl+0)">100%</button>
+    <button id="zin" class="doc icon" title="Ingrandisci (Ctrl +)" aria-label="Ingrandisci"><i>&#xE8A3;</i></button>
+    <label class="doc pager">Pag. <input id="page" inputmode="numeric" aria-label="Pagina"> <span id="count"></span></label>
+    <span class="grow"></span>
+    <form id="find" class="doc" role="search">
+      <input id="q" type="search" placeholder="Cerca nel PDF" aria-label="Cerca nel PDF">
+      <span id="hits" aria-live="polite"></span>
+    </form>
+    <button id="tools" aria-haspopup="dialog"><i>&#xE74C;</i>Strumenti</button>
+    <button id="export" class="doc primary" title="Crea una copia con le note scritte nel margine">Esporta con note</button>
+  </div>
+  <div class="bar doc" id="toolbar" role="toolbar" aria-label="Modifica">
+    <button class="icon toggle" id="tleft" title="Mostra o nascondi le pagine" aria-label="Pagine"><i>&#xE8A0;</i></button>
+    <span class="sep doc"></span>
+    <button data-tool="select"><i>&#xE8B3;</i>Seleziona</button>
+    <button data-tool="Highlight" title="Trascina sul testo per evidenziarlo"><i>&#xE7E6;</i>Evidenzia</button>
+    <button data-tool="Area" title="Evidenzia un rettangolo, anche sulle scansioni"><i>&#xF407;</i>Area</button>
+    <span class="sep doc"></span>
+    <button data-tool="text" title="Fai clic dove vuoi scrivere"><i>&#xE8D2;</i>Testo</button>
+    <button data-tool="edit" title="Fai clic su un testo già presente per correggerlo"><i>&#xE70F;</i>Correggi</button>
+    <button data-tool="Ink" title="Disegno a mano libera"><i>&#xED63;</i>Disegna</button>
+    <select id="shape" aria-label="Forma">
+      <option value="">Forme</option><option value="Square">Rettangolo</option><option value="Circle">Ellisse</option>
+      <option value="Line">Linea</option><option value="Arrow">Freccia</option>
+    </select>
+    <button id="image"><i>&#xE8B9;</i>Immagine</button>
+    <button id="sign"><i>&#xEE56;</i>Firma</button>
+    <span class="sep doc"></span>
+    <button data-tool="redact" title="Elimina in modo definitivo ciò che sta sotto il rettangolo"><i>&#xE727;</i>Oscura</button>
+    <span class="grow"></span>
+    <span id="options"></span>
+    <button class="icon toggle" id="tright" title="Mostra o nascondi le note" aria-label="Note"><i>&#xE90A;</i></button>
+  </div>
+</header>
+<main>
+  <aside id="left" aria-label="Pagine e segnalibri">
+    <div class="views">
+      <button id="vpages" aria-pressed="true">Pagine</button>
+      <button id="voutline" aria-pressed="false">Segnalibri</button>
+    </div>
+    <div class="mini">
+      <button id="prot" class="icon" title="Ruota le pagine scelte" aria-label="Ruota"><i>&#xE7AD;</i></button>
+      <button id="pdel" class="icon" title="Elimina le pagine scelte" aria-label="Elimina"><i>&#xE74D;</i></button>
+      <button id="pext" class="icon" title="Estrai le pagine scelte in un nuovo PDF" aria-label="Estrai"><i>&#xE8DE;</i></button>
+      <button id="pins" class="icon" title="Inserisci PDF o immagini dopo la pagina scelta" aria-label="Inserisci file"><i>&#xE8E5;</i></button>
+      <button id="pblank" class="icon" title="Inserisci una pagina bianca dopo la pagina scelta" aria-label="Pagina bianca"><i>&#xE710;</i></button>
+    </div>
+    <div id="thumbs"></div>
+    <nav id="outline" aria-label="Segnalibri"></nav>
+  </aside>
+  <section id="viewer" tabindex="-1" aria-label="Documento"></section>
+  <aside id="right" aria-label="Note">
+    <h2>Note <span id="ncount"></span></h2>
+    <div id="notes"></div>
+  </aside>
+  <section id="home">
+    <div class="hero">
+      <h1>Apri un PDF e prendi appunti sul testo</h1>
+      <p>Trascina qui un file, oppure sceglilo dal computer. I documenti restano su questo PC.</p>
+      <button class="primary big" id="open2">Apri un PDF</button>
+      <div id="recent"></div>
+    </div>
+    <div id="grid" class="grid"></div>
+  </section>
+</main>
+<div id="pop" hidden></div>
+<div id="toast" role="status"></div>
+<div id="busy" hidden><div><p id="busytext"></p><progress id="busybar"></progress><button id="cancel" hidden>Interrompi</button></div></div>
+<dialog id="dlg"></dialog>
+<script src="app.js"></script>
+</body>
+</html>

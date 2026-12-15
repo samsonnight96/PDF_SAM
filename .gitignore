@@ -1,0 +1,6 @@
+.venv/
+dati/
+build/
+dist/
+__pycache__/
+*.lnk

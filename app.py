@@ -9,6 +9,7 @@ import traceback
 import webbrowser
 import winreg
 from pathlib import Path
+from uuid import UUID
 
 import webview
 
@@ -111,11 +112,41 @@ class Api:
         self._window.set_title(text)
 
 
+# il comando che avvia PDF Sam: il programma installato, oppure Python con questo file
+PROGRAM = f'"{sys.executable}"' if getattr(sys, "frozen", False) else \
+    f'"{Path(sys.executable).with_name("pythonw.exe")}" "{HERE / "app.py"}"'
+
+
+def taskbar_identity(hwnd):
+    """Dice a Windows nome, icona e comando da usare se la finestra viene fissata sulla barra:
+    senza, fissa il solo pythonw.exe, che si chiama «Python» e non apre nulla."""
+    class PropertyKey(ctypes.Structure):
+        _fields_ = [("format", ctypes.c_byte * 16), ("id", ctypes.c_uint32)]
+
+    class PropVariant(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_uint64), ("text", ctypes.c_wchar_p), ("pad", ctypes.c_void_p)]
+
+    def guid(text):
+        return (ctypes.c_byte * 16).from_buffer_copy(UUID(text).bytes_le)
+
+    store = ctypes.c_void_p()
+    ctypes.oledll.shell32.SHGetPropertyStoreForWindow(
+        ctypes.c_void_p(hwnd), guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), ctypes.byref(store))
+    methods = ctypes.cast(ctypes.cast(store, ctypes.POINTER(ctypes.c_void_p))[0],
+                          ctypes.POINTER(ctypes.c_void_p))  # IPropertyStore: 2 Release, 6 SetValue
+    set_value = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.POINTER(PropertyKey),
+                                   ctypes.POINTER(PropVariant))(methods[6])
+    try:
+        for number, text in ((2, PROGRAM), (3, f"{HERE / 'ui' / 'icona.ico'},0"), (4, "PDF Sam"), (5, "PDFSam")):
+            set_value(store, PropertyKey(guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), number),
+                      PropVariant(31, text))  # 31 = VT_LPWSTR
+    finally:
+        ctypes.WINFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p)(methods[2])(store)
+
+
 def register(on):
     """Iscrive PDF Sam fra le app per i PDF (solo per questo utente), o lo toglie.
     La scelta del predefinito spetta all'utente: Windows non la lascia fare ai programmi."""
-    program = f'"{sys.executable}"' if getattr(sys, "frozen", False) else \
-        f'"{Path(sys.executable).with_name("pythonw.exe")}" "{HERE / "app.py"}"'
     icon = f"{HERE / 'ui' / 'icona.ico'}"
     classes, caps = r"Software\Classes\PDFSam.pdf", r"Software\PDFSam\Capabilities"
     values = {
@@ -123,7 +154,7 @@ def register(on):
         classes + r"\DefaultIcon": {"": icon},
         classes + r"\Application": {"ApplicationName": "PDF Sam", "ApplicationIcon": icon,
                                     "AppUserModelID": "PDFSam"},
-        classes + r"\shell\open\command": {"": program + ' "%1"'},
+        classes + r"\shell\open\command": {"": PROGRAM + ' "%1"'},
         caps: {"ApplicationName": "PDF Sam", "ApplicationIcon": icon,
                "ApplicationDescription": "Legge, annota e modifica i PDF"},
         caps + r"\FileAssociations": {".pdf": "PDFSam.pdf"},
@@ -195,6 +226,7 @@ def main():
         from webview.dom import DOMEventHandler
         window.dom.document.events.drop += DOMEventHandler(drop, prevent_default=True)
 
+    window.events.shown += lambda: taskbar_identity(window.native.Handle.ToInt64())
     window.events.closing += closing
     window.events.loaded += ready
     webview.start(gui="edgechromium", icon=str(HERE / "ui" / "icona.ico"))

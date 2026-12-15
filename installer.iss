@@ -2,7 +2,7 @@
 [Setup]
 AppId={{6B0C5B0E-3B2B-4C55-9C0A-7D7C0C7E5A11}
 AppName=PDF Sam
-AppVersion=1.0
+AppVersion=1.1
 AppPublisher=Sam
 DefaultDirName={localappdata}\Programs\PDF Sam
 PrivilegesRequired=lowest
@@ -29,8 +29,8 @@ Source: "dist\PDF Sam\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 Source: "LICENSE"; DestDir: "{app}"
 
 [Icons]
-Name: "{autodesktop}\PDF Sam"; Filename: "{app}\PDF Sam.exe"
-Name: "{autoprograms}\PDF Sam"; Filename: "{app}\PDF Sam.exe"
+Name: "{autodesktop}\PDF Sam"; Filename: "{app}\PDF Sam.exe"; AppUserModelID: "PDFSam"
+Name: "{autoprograms}\PDF Sam"; Filename: "{app}\PDF Sam.exe"; AppUserModelID: "PDFSam"
 
 [Run]
 Filename: "{app}\PDF Sam.exe"; Parameters: "--registra --zitto"

@@ -5,9 +5,11 @@ import logging
 import os
 import sys
 import threading
+import time
 import traceback
 import webbrowser
 import winreg
+from multiprocessing.connection import Client, Listener
 from pathlib import Path
 from uuid import UUID
 
@@ -21,7 +23,11 @@ RECENT = DATA / "recenti.json"
 PDF = "PDF (*.pdf)"
 PICTURES = "Immagini (%s)" % ";".join("*" + e for e in sorted(IMAGES))
 DOCS = "Documenti Office (%s)" % ";".join("*" + e for e in sorted(OFFICE))
+OPENABLE = {".pdf", *IMAGES, *OFFICE}
 ALL = "Tutti i formati supportati (%s)" % ";".join("*" + e for e in [".pdf", *sorted(IMAGES | OFFICE)])
+# canale con cui un secondo avvio passa i suoi file alla finestra gia' aperta (una per utente;
+# le copie di prova con PDFSAM_DEBUG_PORT hanno il loro)
+PIPE = r"\\.\pipe\PDFSam-%s-%s" % (os.environ.get("USERNAME", ""), os.environ.get("PDFSAM_DEBUG_PORT", ""))
 
 # le sole funzioni del motore che l'interfaccia puo' chiamare
 ALLOWED = {
@@ -45,20 +51,52 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False), "utf8")
 
 
+def openable(files):
+    return [str(Path(f).resolve()) for f in files
+            if isinstance(f, str) and os.path.isfile(f) and Path(f).suffix.lower() in OPENABLE]
+
+
 class Api:
     def __init__(self):
-        self._engine = Engine()
+        self._docs = {}  # scheda -> motore con il suo documento
+        self._next = 0
+        self._last = None  # l'ultima scheda usata: da li' partono le finestre Apri/Salva
         self._lock = threading.Lock()  # MuPDF non e' thread-safe, pywebview usa un thread per chiamata
         self._window = None
+        self._waiting = openable(sys.argv[1:])  # file da aprire appena l'interfaccia e' pronta
+        self._ready = False
 
-    def call(self, name, args):
+    def new_tab(self):
+        with self._lock:
+            self._next += 1
+            self._docs[self._next] = Engine()
+            return self._next
+
+    def close_tab(self, tab):
+        with self._lock:
+            engine = self._docs.pop(tab, None)
+            if engine and engine.doc:
+                engine.doc.close()
+
+    def tabs(self):
+        """Le schede ancora aperte nel motore (servono dopo un F5)."""
+        return [{"id": t, "name": e.name, "path": e.path, "dirty": e.dirty} for t, e in self._docs.items() if e.doc]
+
+    def dirty(self):
+        return any(e.doc and e.dirty for e in self._docs.values())
+
+    def call(self, tab, name, args):
         try:
             if name not in ALLOWED:
                 raise PdfError(f"Funzione sconosciuta: {name}")
+            engine = self._docs.get(tab)
+            if not engine:
+                raise PdfError("Questo documento è stato chiuso.")
+            self._last = tab
             with self._lock:
-                value = getattr(self._engine, name)(*args)
-            if name in ("open", "save") and self._engine.path:
-                path = self._engine.path
+                value = getattr(engine, name)(*args)
+            if name in ("open", "save") and engine.path:
+                path = engine.path
                 write_json(RECENT, [path] + [p for p in read_json(RECENT) if p != path][:7])
             return {"ok": True, "value": value}
         except NeedPassword as e:
@@ -73,7 +111,8 @@ class Api:
         """Finestre Apri/Salva di Windows. Restituisce percorso, lista di percorsi o None."""
         types = {"pdf": (PDF,), "open": (ALL, PDF), "files": (ALL, PDF, PICTURES, DOCS), "office": (DOCS,),
                  "images": (PICTURES,), "save": (PDF,), "docx": ("Word (*.docx)",), "folder": ()}[kind]
-        path = self._engine.path
+        engine = self._docs.get(self._last)
+        path = engine and engine.path
         folder = str(Path(path).parent) if path else ""
         if kind == "folder":
             got = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=folder)
@@ -82,17 +121,17 @@ class Api:
                                                   save_filename=name, file_types=types)
         else:
             got = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=folder,
-                                                  allow_multiple=kind in ("files", "images"),
+                                                  allow_multiple=kind in ("open", "files", "images"),
                                                   file_types=types)
         if not got:
             return None
-        if kind in ("files", "images"):
+        if kind in ("open", "files", "images"):
             return list(got)
         return got if isinstance(got, str) else got[0]
 
     def start_info(self):
-        arg = next((a for a in sys.argv[1:] if os.path.isfile(a)), None)
-        return {"file": arg, "recent": [p for p in read_json(RECENT) if os.path.isfile(p)],
+        files, self._waiting, self._ready = self._waiting, [], True
+        return {"files": files, "recent": [p for p in read_json(RECENT) if os.path.isfile(p)],
                 "signs": read_json(SIGNS)}
 
     def save_signs(self, signs):
@@ -111,7 +150,51 @@ class Api:
     def title(self, text):
         self._window.set_title(text)
 
+    def receive(self, files):
+        """File mandati da un secondo avvio di PDF Sam: si aprono qui, in nuove schede."""
+        files = openable(files)
+        if not self._ready:
+            self._waiting += files
+            return
+        hwnd = self._window.native.Handle.ToInt64()
+        if ctypes.windll.user32.IsIconic(hwnd):
+            ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+        if files:
+            self._window.evaluate_js(f"window.opened({json.dumps(files)})")
 
+
+def single_instance():
+    """Il primo avvio resta in ascolto e restituisce il canale; gli altri gli passano
+    i propri file, portano davanti la sua finestra e restituiscono None."""
+    for _ in range(100):  # due doppi clic quasi insieme: uno vince, l'altro riprova da client
+        try:
+            return Listener(PIPE)  # fallisce se il canale esiste gia'
+        except OSError:
+            pass
+        try:
+            with Client(PIPE) as c:
+                ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY: la finestra aperta puo' venire avanti
+                c.send_bytes(json.dumps(openable(sys.argv[1:])).encode())
+            return None
+        except OSError:
+            time.sleep(0.05)
+    return None
+
+
+def listen(channel, api):
+    while True:
+        try:
+            with channel.accept() as c:
+                files = json.loads(c.recv_bytes(1 << 20))  # solo testo: niente pickle da altri processi
+            if isinstance(files, list):
+                api.receive(files)
+        except Exception:
+            traceback.print_exc()
+
+
+# un'icona personale in dati/ sostituisce quella del programma; dati/ non va mai su GitHub
+ICON = next(p for p in (DATA / "icona.ico", HERE / "ui" / "icona.ico") if p.exists())
 # il comando che avvia PDF Sam: il programma installato, oppure Python con questo file
 PROGRAM = f'"{sys.executable}"' if getattr(sys, "frozen", False) else \
     f'"{Path(sys.executable).with_name("pythonw.exe")}" "{HERE / "app.py"}"'
@@ -137,7 +220,7 @@ def taskbar_identity(hwnd):
     set_value = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.POINTER(PropertyKey),
                                    ctypes.POINTER(PropVariant))(methods[6])
     try:
-        for number, text in ((2, PROGRAM), (3, f"{HERE / 'ui' / 'icona.ico'},0"), (4, "PDF Sam"), (5, "PDFSam")):
+        for number, text in ((2, PROGRAM), (3, f"{ICON},0"), (4, "PDF Sam"), (5, "PDFSam")):
             set_value(store, PropertyKey(guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), number),
                       PropVariant(31, text))  # 31 = VT_LPWSTR
     finally:
@@ -147,7 +230,7 @@ def taskbar_identity(hwnd):
 def register(on):
     """Iscrive PDF Sam fra le app per i PDF (solo per questo utente), o lo toglie.
     La scelta del predefinito spetta all'utente: Windows non la lascia fare ai programmi."""
-    icon = f"{HERE / 'ui' / 'icona.ico'}"
+    icon = str(ICON)
     classes, caps = r"Software\Classes\PDFSam.pdf", r"Software\PDFSam\Capabilities"
     values = {
         classes: {"": "Documento PDF"},
@@ -195,12 +278,16 @@ def main():
         if on and "--zitto" not in sys.argv:
             os.startfile("ms-settings:defaultapps?registeredAppUser=PDF%20Sam")
         return
+    channel = single_instance()
+    if not channel:
+        return
     if sys.stderr is None:  # avviato con pythonw: gli errori finiscono in un file
         DATA.mkdir(exist_ok=True)
         sys.stdout = sys.stderr = open(DATA / "errori.log", "a", encoding="utf8", buffering=1)
     logging.getLogger("pdf2docx").setLevel(logging.WARNING)
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PDFSam")  # icona propria nella barra
     api = Api()
+    threading.Thread(target=listen, args=(channel, api), daemon=True).start()
     debug_port = os.environ.get("PDFSAM_DEBUG_PORT")
     if debug_port:
         webview.settings["REMOTE_DEBUGGING_PORT"] = int(debug_port)
@@ -209,7 +296,7 @@ def main():
     api._window = window
 
     def closing():
-        if api._engine.dirty:
+        if api.dirty():
             yes = ctypes.windll.user32.MessageBoxW(
                 None, "Ci sono modifiche non salvate.\nVuoi chiudere senza salvare?", "PDF Sam",
                 0x4 | 0x30 | 0x100 | 0x2000)  # Sì/No, avviso, predefinito No, modale
@@ -229,7 +316,7 @@ def main():
     window.events.shown += lambda: taskbar_identity(window.native.Handle.ToInt64())
     window.events.closing += closing
     window.events.loaded += ready
-    webview.start(gui="edgechromium", icon=str(HERE / "ui" / "icona.ico"))
+    webview.start(gui="edgechromium", icon=str(ICON))
 
 
 if __name__ == "__main__":

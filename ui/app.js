@@ -21,14 +21,17 @@ const S = {
   doc: null, pages: [], words: {}, views: [], z: 96 / 72, tool: 'select', sel: null, text: null,
   color: { mark: '#ffe14a', pen: '#d1242f', text: '#111111' }, width: 2, size: 12, font: 'Helv',
   hits: [], hit: -1, picked: new Set(), signs: [], place: null, links: {}, trail: [],
+  tab: null, tabs: [],  // le schede: { id, name, path, dirty, view }
 };
 
 // ------------------------------------------------------------ dialogo col motore
-async function call(name, ...args) {
-  const r = await pywebview.api.call(name, args);
+/** Ogni richiesta va al documento di una scheda: di norma quella che si sta guardando. */
+async function callIn(tab, name, ...args) {
+  const r = await pywebview.api.call(tab, name, args);
   if (!r.ok) throw Object.assign(new Error(r.error), { password: r.password });
   return r.value;
 }
+const call = (name, ...args) => callIn(S.tab, name, ...args);
 let chain = Promise.resolve();  // le modifiche partono una dopo l'altra, nell'ordine dei gesti
 function edit(name, ...args) {
   const run = chain.then(async () => { const st = await call(name, ...args); apply(st); return st; });
@@ -96,29 +99,33 @@ const pick = (kind, name) => pywebview.api.pick(kind, name || '');
 const stem = () => S.doc.name.replace(/\.pdf$/i, '');
 
 // --------------------------------------------------------------- apri e salva
-async function leave() {
-  await flush();
-  return !S.doc || !S.doc.dirty || !!await ask('Modifiche non salvate', `«${S.doc.name}» ha modifiche non salvate. Se continui andranno perse.`, 'Continua senza salvare');
+/** Apre i file scelti (o quelli indicati), ognuno nella sua scheda. */
+async function openFiles(paths) {
+  paths = paths || await pick('open') || [];
+  let any = false;
+  for (const p of paths) any = await openFile(p) || any;
+  return any;
 }
+/** Apre un file in una nuova scheda; se e' gia' aperto torna alla sua scheda. */
 async function openFile(path) {
-  if (!await leave()) return false;
-  path = path || await pick('open');
-  if (!path) return false;
-  let password = null;
-  for (;;) {
-    try {
-      busy(/\.pdf$/i.test(path) ? 'Apro il documento…' : 'Converto il documento in PDF…');
-      load(await call('open', path, password));
-      break;
-    } catch (e) {
-      busy(null);
-      if (!e.password) { toast(e.message, true); return false; }
-      const r = await form({ title: 'Password', text: e.message, fields: [{ name: 'pw', label: 'Password', type: 'password' }], ok: 'Apri' });
-      if (!r) return false;
-      password = r.pw;
+  const norm = p => p.replace(/\//g, '\\').toLowerCase();  // Windows: C:/a e c:\A sono lo stesso file
+  const same = S.tabs.find(t => t.path && norm(t.path) === norm(path));
+  if (same) { await showTab(same.id); return true; }
+  const ok = await newTab(async id => {
+    for (let password = null; ;) {
+      try {
+        busy(/\.pdf$/i.test(path) ? 'Apro il documento…' : 'Converto il documento in PDF…');
+        return await callIn(id, 'open', path, password);
+      } catch (e) {
+        busy(null);
+        if (!e.password) throw e;
+        const r = await form({ title: 'Password', text: e.message, fields: [{ name: 'pw', label: 'Password', type: 'password' }], ok: 'Apri' });
+        if (!r) return null;
+        password = r.pw;
+      }
     }
-  }
-  busy(null);
+  });
+  if (!ok) return false;
   if (S.doc.readonly) toast('L’autore ha bloccato le modifiche: puoi leggere il PDF, non modificarlo.', true);
   else if (S.doc.signed) toast('Il PDF ha una firma digitale: salvandolo modificato la firma non sarà più valida.', true);
   return true;
@@ -132,6 +139,71 @@ function load(st) {
   $('#viewer').scrollTop = 0;
   fit();
 }
+// --------------------------------------------------------------------- schede
+const tab = (id = S.tab) => S.tabs.find(t => t.id === id);
+/** Crea una scheda, ci mette il documento restituito da make(id) e la mostra. */
+async function newTab(make) {
+  const id = await pywebview.api.new_tab();
+  let st = null;
+  try { st = await make(id); } catch (e) { toast(e.message, true); } finally { busy(null); }
+  if (!st) { pywebview.api.close_tab(id); return false; }
+  await flush();
+  keep();
+  S.tabs.push({ id });
+  S.tab = id;
+  load(st);
+  return true;
+}
+function keep() {  // ricorda punto e zoom della scheda che si lascia
+  const t = tab();
+  if (t) t.view = { top: $('#viewer').scrollTop, z: S.z, fitted: S.fitted };
+}
+async function showTab(id) {
+  if (id === S.tab) return;
+  await flush();
+  const st = await callIn(id, 'state').catch(e => { toast(e.message, true); return null; });
+  if (!st) return;
+  keep();
+  S.tab = id;
+  load(st);
+  const v = tab().view;
+  if (v) { if (!v.fitted) zoom(v.z); $('#viewer').scrollTop = v.top; }
+}
+async function closeTab(id) {
+  const t = tab(id);
+  if (!t) return;
+  if (id === S.tab) await flush();
+  if (t.dirty && !await ask('Modifiche non salvate', `«${t.name}» ha modifiche non salvate. Se chiudi la scheda andranno perse.`, 'Chiudi senza salvare')) return;
+  const k = S.tabs.indexOf(t);
+  S.tabs.splice(k, 1);
+  pywebview.api.close_tab(id);
+  if (id !== S.tab) return drawTabs();
+  S.tab = null;
+  const next = S.tabs[Math.min(k, S.tabs.length - 1)];
+  if (next) showTab(next.id); else home();
+}
+function cycle(step) {
+  const k = S.tabs.findIndex(t => t.id === S.tab), n = S.tabs.length;
+  if (n > 1) showTab(S.tabs[(k + step + n) % n].id);
+}
+function home() {  // nessuna scheda aperta: si torna alla pagina iniziale
+  Object.assign(S, { doc: null, pages: [], views: [], sel: null, text: null, hits: [], hit: -1, picked: new Set(), words: {}, links: {} });
+  $('#viewer').replaceChildren();
+  $('#thumbs').replaceChildren();
+  $('#notes').replaceChildren();
+  hidePop();
+  document.body.classList.add('empty');
+  drawTabs();
+  pywebview.api.title('PDF Sam');
+}
+function drawTabs() {
+  $('#tabs').replaceChildren(...S.tabs.map(t => el('div', { class: t.id === S.tab ? 'tab on' : 'tab' },
+    el('button', { role: 'tab', 'aria-selected': String(t.id === S.tab), title: t.path || t.name, onclick: () => showTab(t.id),
+      onauxclick: e => { if (e.button === 1) closeTab(t.id); } }, el('span', {}, (t.dirty ? '● ' : '') + (t.name || '…'))),
+    el('button', { class: 'icon', title: 'Chiudi (Ctrl+W)', 'aria-label': `Chiudi ${t.name}`, onclick: () => closeTab(t.id) }, icon(0xE711)))),
+  el('button', { class: 'icon', title: 'Apri un altro file (Ctrl+O)', 'aria-label': 'Apri un altro file', onclick: () => openFiles() }, icon(0xE710)));
+}
+
 async function save(as) {
   await flush();
   if (!S.doc) return;
@@ -193,6 +265,8 @@ function titlebar() {
   $('#undo').disabled = !d.undo;
   $('#redo').disabled = !d.redo;
   $('#count').textContent = 'di ' + d.count;
+  Object.assign(tab(), { name: d.name, path: d.path, dirty: d.dirty });
+  drawTabs();
   pywebview.api.title(`${d.dirty ? '● ' : ''}${d.name} – PDF Sam`);
 }
 
@@ -956,9 +1030,7 @@ $('#pblank').onclick = () => edit('insert_blank', Math.max(...picked()) + 1);
 
 // -------------------------------------------------- strumenti in stile iLovePDF
 const TOOLS = {
-  merge: { icon: 0xE8F4, name: 'Unisci PDF', desc: 'Più PDF e immagini in un solo file', free: true, run: async () => {
-    if (await leave()) mergeDialog([]);
-  } },
+  merge: { icon: 0xE8F4, name: 'Unisci PDF', desc: 'Più PDF e immagini in un solo file', free: true, run: () => mergeDialog([]) },
   split: { icon: 0xE8C6, name: 'Dividi PDF', desc: 'Un file per ogni intervallo di pagine', run: async () => {
     const r = await form({ title: 'Dividi PDF', ok: 'Scegli la cartella', fields: [
       { name: 'mode', label: 'Come dividere', options: [['ranges', 'Per intervalli'], ['every', 'Ogni N pagine']] },
@@ -990,8 +1062,8 @@ const TOOLS = {
     if (file && await openFile(file)) toast('Documento convertito. Salva per conservare il PDF.');
   } },
   images: { icon: 0xE8B9, name: 'Immagini in PDF', desc: 'JPG, PNG e altre, una per pagina', free: true, run: async () => {
-    const files = await leave() && await pick('images');
-    if (files) { busy('Creo il PDF…'); load(await call('images_to_pdf', files)); }
+    const files = await pick('images');
+    if (files) await newTab(id => { busy('Creo il PDF…'); return callIn(id, 'images_to_pdf', files); });
   } },
   watermark: { icon: 0xE8D2, name: 'Filigrana', desc: 'Un testo trasparente su ogni pagina', run: async () => {
     const r = await form({ title: 'Filigrana', ok: 'Applica', fields: [{ name: 'text', label: 'Testo', value: 'BOZZA' }, { name: 'color', label: 'Colore', type: 'color', value: '#888888' },
@@ -1024,7 +1096,7 @@ async function run(id) {
   const t = TOOLS[id];
   if ($('#dlg').open) await new Promise(r => { $('#dlg').addEventListener('close', r, { once: true }); $('#dlg').close(); });
   await flush();
-  if (!t.free && !S.doc && !await openFile()) return;
+  if (!t.free && !S.doc && !await openFiles()) return;
   guard(t.run);
 }
 const grid = () => Object.entries(TOOLS).map(([id, t]) => el('button', { type: 'button', onclick: () => run(id) }, icon(t.icon), el('span', {}, el('b', {}, t.name), el('small', {}, t.desc))));
@@ -1051,12 +1123,10 @@ async function mergeDialog(files) {
   draw();
   const add = el('button', { type: 'button', style: 'border-color:var(--line)', onclick: async () => { files.push(...await pick('files') || []); draw(); } }, icon(0xE710), 'Aggiungi file');
   const r = await form({ title: 'Unisci PDF', text: 'I file vengono uniti in quest’ordine.', ok: 'Unisci', body: el('div', {}, ul, add) });
-  if (r) guard(async () => { busy('Unisco i file…'); load(await call('merge', files)); toast('File uniti. Salva per conservare il risultato.'); });
+  if (r && await newTab(id => { busy('Unisco i file…'); return callIn(id, 'merge', files); })) toast('File uniti. Salva per conservare il risultato.');
 }
-window.dropped = async files => {
-  if (files.length === 1) return openFile(files[0]);
-  if (await leave()) mergeDialog(files);
-};
+// file trascinati nella finestra, o aperti con doppio clic mentre PDF Sam era gia' aperto
+window.dropped = window.opened = files => files.length && openFiles(files);
 
 // -------------------------------------------------------------------- ricerca
 let lastQuery = '';
@@ -1077,7 +1147,7 @@ $('#q').onkeydown = e => { S.back = e.shiftKey; if (e.key === 'Enter') { e.preve
 $('#q').oninput = () => { if (!$('#q').value) { S.hits = []; S.hit = -1; $('#hits').textContent = ''; S.pages.forEach((_, i) => overlay(i)); } };
 
 // -------------------------------------------------------------------- comandi
-$('#open').onclick = $('#open2').onclick = () => openFile();
+$('#open').onclick = $('#open2').onclick = () => openFiles();
 $('#save').onclick = () => save();
 $('#saveas').onclick = () => save(true);
 $('#export').onclick = exportNotes;
@@ -1111,7 +1181,7 @@ document.addEventListener('keydown', e => {
   const typing = e.target.closest('input, textarea, select'), k = e.key.toLowerCase();
   if ($('#dlg').open || !$('#busy').hidden) return;
   if (e.ctrlKey) {
-    const f = { o: () => openFile(), s: () => save(e.shiftKey), f: () => { $('#q').focus(); $('#q').select(); }, p: print_, '+': () => zoom(S.z * 1.2), '-': () => zoom(S.z / 1.2), 0: fit,
+    const f = { o: () => openFiles(), w: () => closeTab(S.tab), tab: () => cycle(e.shiftKey ? -1 : 1), s: () => save(e.shiftKey), f: () => { $('#q').focus(); $('#q').select(); }, p: print_, '+': () => zoom(S.z * 1.2), '-': () => zoom(S.z / 1.2), 0: fit,
       ...(typing ? {} : { z: () => travel(e.shiftKey ? 'redo' : 'undo'), y: () => travel('redo'), c: copy }) }[k];
     if (f) { e.preventDefault(); if (S.doc || k === 'o') f(); }
   } else if (!typing && S.doc) {
@@ -1129,6 +1199,7 @@ addEventListener('pywebviewready', async () => {
   if (info.recent.length) {
     $('#recent').append('Recenti:', ...info.recent.map(p => el('button', { title: p, onclick: () => openFile(p) }, p.split(/[\\/]/).pop())));
   }
-  const st = await call('state').catch(() => null);  // dopo un F5 il documento e' ancora nel motore
-  if (st) load(st); else if (info.file) openFile(info.file);
+  S.tabs = await pywebview.api.tabs();  // dopo un F5 i documenti sono ancora nel motore
+  if (S.tabs.length) await showTab(S.tabs.at(-1).id);
+  if (info.files.length) openFiles(info.files);
 });

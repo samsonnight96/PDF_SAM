@@ -243,6 +243,19 @@ def edit(fn):
     return wrapper
 
 
+def stamp_image(doc, annot):
+    """L'immagine disegnata da un timbro fatto solo di un'immagine (firme e immagini di
+    PDF Sam), altrimenti None: i timbri di altri programmi restano come sono."""
+    ap = doc.xref_get_key(annot.xref, "AP/N")
+    if ap[0] != "xref":
+        return None
+    xobjects = doc.xref_get_key(int(ap[1].split()[0]), "Resources/XObject")
+    refs = re.findall(r"(\d+) 0 R", xobjects[1]) if xobjects[0] == "dict" else []
+    if len(refs) == 1 and doc.xref_get_key(int(refs[0]), "Subtype")[1] == "/Image":
+        return int(refs[0])
+    return None
+
+
 class Engine:
     def __init__(self):
         self._reset()
@@ -772,7 +785,7 @@ class Engine:
 
     def extract(self, pages, out):
         self.need_rights()
-        new = fitz.open("pdf", self.doc.tobytes())
+        new = self._copy()
         new.select(pages)
         self._write(out, new.tobytes(garbage=4, deflate=True))
         return str(out)
@@ -854,10 +867,22 @@ class Engine:
             raise PdfError("Questo è il PDF aperto: scegli un nome diverso per la copia.")
         atomic_write(out, data)
 
+    def _copy(self):
+        """Copia per i file in uscita. Firme e immagini entrano nel contenuto della pagina:
+        come timbri le ignorano molti lettori (l'anteprima di Android, Word). Nel documento
+        aperto restano timbri, spostabili finche' non lo si chiude."""
+        doc = fitz.open("pdf", self.doc.tobytes())
+        for page in doc:
+            for a in list(page.annots(types=[fitz.PDF_ANNOT_STAMP])):
+                image = stamp_image(doc, a)
+                if image and not a.info.get("content", "").strip():  # con una nota resta timbro
+                    page.insert_image(a.rect, xref=image, keep_proportion=False)
+                    page.delete_annot(a)
+        return doc
+
     def _bytes(self, garbage=3, **extra):
         # su una copia: la pulizia rinumera gli oggetti e le note a schermo perderebbero il legame
-        copy = fitz.open("pdf", self.doc.tobytes())
-        return copy.tobytes(garbage=garbage, deflate=True, **extra)
+        return self._copy().tobytes(garbage=garbage, deflate=True, **extra)
 
     def save(self, path=None):
         self.need_rights()
@@ -991,7 +1016,7 @@ class Engine:
     def compress(self, level, out):
         self.need_rights()
         before = len(self._bytes())
-        doc = fitz.open("pdf", self.doc.tobytes())
+        doc = self._copy()
         target, quality = {"low": (200, 85), "medium": (150, 72), "high": (96, 50)}[level]
         doc.rewrite_images(dpi_threshold=target + 20, dpi_target=target, quality=quality)
         try:
@@ -1017,7 +1042,7 @@ class Engine:
         self.need_rights()
         from pdf2docx import Converter
         with tempfile.TemporaryDirectory() as tmp:
-            conv = Converter(stream=self.doc.tobytes())
+            conv = Converter(stream=self._copy().tobytes())
             try:
                 target = Path(tmp) / "out.docx"
                 conv.convert(str(target))

@@ -150,6 +150,11 @@ for x in added:
 assert len(e.pageinfo(1)["annots"]) == len(added)
 assert not any(a["note"] for a in e.pageinfo(1)["annots"])
 e.save(out / "forme.pdf")
+# firme e immagini salvate dentro la pagina: le vedono anche i lettori che ignorano le annotazioni
+d = fitz.open(out / "forme.pdf")
+assert not list(d[1].annots(types=[fitz.PDF_ANNOT_STAMP])) and len(d[1].get_images()) == 1
+assert len(list(d[1].annots())) == len(added) - 1
+assert any(a["type"] == "Stamp" for a in e.pageinfo(1)["annots"])  # nel PDF aperto resta spostabile
 fails(e.add_image, 1, [0, 0, 10, 10], "data:image/png;base64,AAAA")
 assert len(e.pageinfo(1)["annots"]) == len(added)
 

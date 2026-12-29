@@ -194,6 +194,24 @@ def atomic_write(path, data):
             os.unlink(tmp)
 
 
+def page_image(path, pno):
+    """Una pagina di un PDF o un'immagine, come PNG, per ritagliarne la firma.
+    Restituisce {"url", "count", "page"}; pno negativo conta dalla fine."""
+    try:
+        doc = fitz.open(path)
+    except Exception:
+        raise PdfError("Non riesco ad aprire questo file.")
+    with doc:
+        if doc.needs_pass:
+            raise PdfError("Il file è protetto da password: aprilo e salvane una copia senza password.")
+        pno = max(0, min(doc.page_count - 1, pno % doc.page_count))
+        page = doc[pno]
+        scale = min(3, 2400 / max(page.rect.width, page.rect.height))  # nitida ma non enorme
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+        return {"url": "data:image/png;base64," + base64.b64encode(pix.tobytes("png")).decode(),
+                "count": doc.page_count, "page": pno}
+
+
 def free_path(path):
     path, n = Path(path), 2
     base = path

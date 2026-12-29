@@ -7,3 +7,4 @@ __pycache__/
 *.psd
 ui/*.ico
 !ui/icona.ico
+esempi/

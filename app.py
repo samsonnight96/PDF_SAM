@@ -15,7 +15,7 @@ from uuid import UUID
 
 import webview
 
-from engine import DATA, Engine, IMAGES, NeedPassword, OFFICE, PdfError
+from engine import DATA, Engine, IMAGES, NeedPassword, OFFICE, PdfError, page_image
 
 HERE = Path(__file__).resolve().parent
 SIGNS = DATA / "firme.json"
@@ -109,7 +109,7 @@ class Api:
 
     def pick(self, kind, name=""):
         """Finestre Apri/Salva di Windows. Restituisce percorso, lista di percorsi o None."""
-        types = {"pdf": (PDF,), "open": (ALL, PDF), "files": (ALL, PDF, PICTURES, DOCS), "office": (DOCS,),
+        types = {"pdf": (PDF,), "scan": ("Scansioni e immagini (%s)" % ";".join("*" + e for e in [".pdf", *sorted(IMAGES)]),), "open": (ALL, PDF), "files": (ALL, PDF, PICTURES, DOCS), "office": (DOCS,),
                  "images": (PICTURES,), "save": (PDF,), "docx": ("Word (*.docx)",), "folder": ()}[kind]
         engine = self._docs.get(self._last)
         path = engine and engine.path
@@ -133,6 +133,16 @@ class Api:
         files, self._waiting, self._ready = self._waiting, [], True
         return {"files": files, "recent": [p for p in read_json(RECENT) if os.path.isfile(p)],
                 "signs": read_json(SIGNS)}
+
+    def page_image(self, path, pno):
+        """Pagina di una scansione da cui ritagliare la firma."""
+        try:
+            if not os.path.isfile(path) or Path(path).suffix.lower() not in {".pdf", *IMAGES}:
+                raise PdfError("Scegli un PDF o un'immagine.")
+            with self._lock:
+                return {"ok": True, "value": page_image(path, int(pno))}
+        except PdfError as e:
+            return {"ok": False, "error": str(e)}
 
     def save_signs(self, signs):
         write_json(SIGNS, signs)

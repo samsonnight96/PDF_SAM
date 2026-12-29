@@ -83,6 +83,10 @@ aside { width: 176px; flex: none; display: flex; flex-direction: column; border-
 .ghost { opacity: .6; }
 [data-cursor=text] .page { cursor: text; } [data-cursor=cross] .page { cursor: crosshair; }
 .field { pointer-events: auto; border-radius: 2px; border: 0; padding: 0 2px; min-height: 0; background: rgb(11 92 173 / .1); color: transparent; }
+#viewer:not([data-tool=select]) .field { pointer-events: none; }  /* firma, disegno, forme: anche sopra i campi */
+.crop { position: relative; max-height: 52vh; overflow: auto; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; cursor: crosshair; touch-action: none; }
+.crop img { display: block; width: 100%; user-select: none; pointer-events: none; }
+.crop .rect { position: absolute; outline: 2px dashed var(--accent); background: rgb(11 92 173 / .12); }
 .field:focus { background: #fff; color: #000; outline: 2px solid var(--accent); }
 .field:hover { background: rgb(11 92 173 / .2); } .field:focus:hover { background: #fff; }
 .typing { position: absolute; z-index: 3; height: auto; min-width: 40px; padding: 0; border: 0; border-radius: 0; outline: 1.5px dashed var(--accent); outline-offset: 3px;

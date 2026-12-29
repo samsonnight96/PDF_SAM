@@ -647,7 +647,12 @@ function svg(i, kind, pts) {
 function wire(page, i) {
   let g = null;  // gesto in corso
   page.onpointerdown = async e => {
-    if (e.button || e.target.closest('.typing, .field')) return;
+    if (e.button || e.target.closest('.typing')) return;
+    if (e.target.closest('.field')) {  // si compila il campo, a meno che sopra ci sia una firma o un'immagine
+      const a = hitAnnot(i, point(e, i));
+      if (!a || a.quads) return;
+      e.preventDefault();  // il campo non prende il cursore: si sposta cio' che sta sopra
+    }
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
     const p = point(e, i), tool = S.tool;
     clearText();
@@ -814,14 +819,30 @@ const chooseImage = () => new Promise(resolve => {
   f.onchange = () => { const r = new FileReader(); r.onload = () => resolve(r.result); if (f.files[0]) r.readAsDataURL(f.files[0]); };
   f.click();
 });
-/** Ritaglia i bordi vuoti; con `paper` rende trasparente il foglio bianco fotografato. */
+const lum = (px, k) => .3 * px[k] + .59 * px[k + 1] + .11 * px[k + 2];
+/** Luminosità del foglio punto per punto: il più chiaro di ogni riquadro, poi sfumato.
+ *  Così ombre, pieghe e luce non uniforme di una foto restano «foglio». */
+function paperLight(px, w, h) {
+  const B = 32, bw = Math.ceil(w / B), bh = Math.ceil(h / B), m = new Uint8ClampedArray(bw * bh * 4);
+  for (let k = 0; k < px.length; k += 4) {
+    const i = k / 4, j = ((i / w / B | 0) * bw + (i % w / B | 0)) * 4, v = lum(px, k);
+    if (v > m[j]) m[j] = v;
+  }
+  const s = el('canvas', { width: bw, height: bh }), g = el('canvas', { width: w, height: h }), gx = g.getContext('2d');
+  s.getContext('2d').putImageData(new ImageData(m.map((v, k) => k % 4 === 3 ? 255 : m[k - k % 4]), bw, bh), 0, 0);
+  gx.drawImage(s, 0, 0, w, h);
+  return gx.getImageData(0, 0, w, h).data;
+}
+/** Ritaglia i bordi vuoti; con `paper` rende trasparente il foglio fotografato o scansionato. */
 function trim(canvas, paper) {
   const c = canvas.getContext('2d'), { width: w, height: h } = canvas, d = c.getImageData(0, 0, w, h), px = d.data;
+  const bg = paper && paperLight(px, w, h);
   let x0 = w, y0 = h, x1 = -1, y1 = -1;
   for (let k = 0; k < px.length; k += 4) {
-    if (paper) {
-      const lum = .3 * px[k] + .59 * px[k + 1] + .11 * px[k + 2];
-      px[k + 3] = Math.min(px[k + 3], Math.max(0, Math.min(255, (185 - lum) * 4)));
+    if (paper) {  // inchiostro = molto più scuro del foglio lì intorno; il testo in trasparenza dal retro no
+      const r = lum(px, k) / Math.max(bg[k], 40);
+      px[k + 3] = Math.min(px[k + 3], Math.max(0, Math.min(255, (.72 - r) * 1000)));
+      for (let q = 0; q < 3; q++) px[k + q] = Math.min(255, px[k + q] * 255 / Math.max(bg[k], 40)) * .6;  // inchiostro pieno, non grigio
     }
     if (px[k + 3] > 20) { const x = k / 4 % w, y = k / 4 / w | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
   }
@@ -872,16 +893,43 @@ async function signature() {
       area.replaceChildren(name, faces);
       name.focus();
     },
-    Immagine() {
-      area.replaceChildren(el('p', {}, 'Scegli la foto o la scansione di una firma su carta bianca: lo sfondo viene tolto.'),
-        el('button', { type: 'button', class: 'primary', onclick: async () => {
-          const im = new Image();
-          im.src = await chooseImage();
-          try { await im.decode(); } catch { return toast('Immagine non valida.', true); }
-          const k = Math.min(1, 1600 / im.naturalWidth), c = el('canvas', { width: im.naturalWidth * k, height: im.naturalHeight * k });
-          c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-          use(trim(c, true), true);
-        } }, 'Scegli immagine'));
+    Immagine() {  // come in Adobe: una firma vera, presa da una scansione o da una foto
+      const msg = el('p', {}, 'Scegli la scansione (PDF) o la foto di un foglio firmato, poi trascina un rettangolo attorno alla firma: il bianco del foglio viene tolto.');
+      const img = el('img', { alt: 'Pagina scansionata', draggable: false }), box = el('div', { class: 'rect', hidden: true });
+      const view = el('div', { class: 'crop', hidden: true }, img, box), pager = el('span', { class: 'pager' });
+      const prev = el('button', { type: 'button', class: 'icon', title: 'Pagina precedente', 'aria-label': 'Pagina precedente', onclick: () => show(page - 1) }, icon(0xE76B));
+      const next = el('button', { type: 'button', class: 'icon', title: 'Pagina successiva', 'aria-label': 'Pagina successiva', onclick: () => show(page + 1) }, icon(0xE76C));
+      const ok = el('button', { type: 'button', class: 'primary', disabled: true, onclick: () => {
+        const k = img.naturalWidth / img.clientWidth, [x0, y0, x1, y1] = sel.map(v => Math.round(v * k));
+        const c = el('canvas', { width: x1 - x0, height: y1 - y0 });
+        c.getContext('2d').drawImage(img, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
+        use(trim(c, true), true);
+      } }, 'Usa la firma selezionata');
+      let file = null, page = -1, sel = null;
+      async function show(n) {
+        const r = await pywebview.api.page_image(file, n);
+        if (!r.ok) { msg.textContent = r.error; return; }
+        Object.assign(img, { src: r.value.url });
+        page = r.value.page;
+        pager.textContent = `Pagina ${page + 1} di ${r.value.count}`;
+        prev.disabled = page === 0; next.disabled = page === r.value.count - 1;
+        view.hidden = false; box.hidden = true; ok.disabled = true; sel = null;
+      }
+      const at = e => { const b = img.getBoundingClientRect(); return [Math.max(0, Math.min(b.width, e.clientX - b.left)), Math.max(0, Math.min(b.height, e.clientY - b.top))]; };
+      let from = null;
+      view.onpointerdown = e => { view.setPointerCapture(e.pointerId); from = at(e); };
+      view.onpointermove = e => {
+        if (!from) return;
+        const p = at(e);
+        sel = [Math.min(from[0], p[0]), Math.min(from[1], p[1]), Math.max(from[0], p[0]), Math.max(from[1], p[1])];
+        Object.assign(box.style, { left: sel[0] + 'px', top: sel[1] + 'px', width: sel[2] - sel[0] + 'px', height: sel[3] - sel[1] + 'px' });
+        box.hidden = false;
+      };
+      view.onpointerup = () => { from = null; ok.disabled = !sel || sel[2] - sel[0] < 8 || sel[3] - sel[1] < 8; };
+      area.replaceChildren(msg, el('div', { class: 'actions' }, el('button', { type: 'button', onclick: async () => {
+        file = await pick('scan');
+        if (file) { msg.textContent = 'Trascina un rettangolo attorno alla firma.'; show(-1); }  // di solito si firma l'ultima pagina
+      } }, icon(0xE8E5), 'Scegli file'), prev, pager, next, ok), view);
     },
   };
   const bar = el('div', { class: 'tabs' }, ...Object.keys(tabs).map(n => el('button', { type: 'button', onclick: () => go(n) }, n)));

@@ -26,7 +26,8 @@ DATA = (Path(os.environ["LOCALAPPDATA"]) / "PDF Sam dati") if getattr(sys, "froz
 UNDO_BYTES = 600_000_000
 MARKS = {"Highlight", "Underline", "StrikeOut", "Squiggly"}
 IMAGES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".gif", ".webp"}
-OFFICE = {".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".pptx", ".ppt", ".odp"}
+OOXML = {".docx", ".docm", ".dotx", ".xlsx", ".xlsm", ".xltx", ".pptx", ".pptm", ".ppsx", ".potx"}  # li converte office.py
+OFFICE = OOXML | {".doc", ".odt", ".rtf", ".xls", ".ods", ".ppt", ".odp"}  # i vecchi formati solo se c'è LibreOffice
 
 fitz.TOOLS.mupdf_display_errors(False)
 fitz.TOOLS.mupdf_display_warnings(False)
@@ -745,10 +746,20 @@ class Engine:
         return out
 
     def _office_pdf(self, path):
-        """Word, Excel, PowerPoint e simili passano da LibreOffice."""
+        """Word, Excel e PowerPoint li converte PDF Sam da solo (office.py), senza altri programmi.
+        I vecchi formati (.doc, .xls, .ppt) e OpenDocument passano da LibreOffice, se c'è."""
+        if path.suffix.lower() in OOXML:
+            import office
+            try:
+                return office.to_pdf(path.read_bytes(), path.suffix, DATA / "caratteri.json")
+            except Exception:
+                raise PdfError(f"Non riesco a convertire «{path.name}»: forse è danneggiato o protetto da password.")
         soffice = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LibreOffice/program/soffice.exe"
         if not soffice.exists():
-            raise PdfError("Per convertire i documenti Office serve LibreOffice, che non trovo sul PC.")
+            modern = {".doc": ".docx", ".rtf": ".docx", ".odt": ".docx", ".xls": ".xlsx", ".ods": ".xlsx",
+                      ".ppt": ".pptx", ".odp": ".pptx"}.get(path.suffix.lower(), ".docx")
+            raise PdfError(f"«{path.name}» è in un formato vecchio o di LibreOffice. Aprilo e salvalo come "
+                           f"{modern}: quello PDF Sam lo converte da solo.")
         profile = DATA / "libreoffice"  # profilo a parte: funziona anche con LibreOffice aperto
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             src = Path(tmp) / ("documento" + path.suffix.lower())

@@ -2,7 +2,7 @@
 [Setup]
 AppId={{6B0C5B0E-3B2B-4C55-9C0A-7D7C0C7E5A11}
 AppName=PDF Sam
-AppVersion=1.4
+AppVersion=1.5
 AppPublisher=Sam
 DefaultDirName={localappdata}\Programs\PDF Sam
 PrivilegesRequired=lowest

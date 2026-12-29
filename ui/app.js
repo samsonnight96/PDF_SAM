@@ -1105,7 +1105,7 @@ const TOOLS = {
     const dir = r && await pick('folder');
     if (dir) { busy('Creo le immagini…'); const x = await call('to_images', dir, r.dpi); done(`Immagini create: ${x.count}.`, x.folder); }
   } },
-  office: { icon: 0xE8A5, name: 'Word in PDF', desc: 'Anche Excel, PowerPoint e OpenDocument', free: true, run: async () => {
+  office: { icon: 0xE8A5, name: 'Word in PDF', desc: 'Anche Excel e PowerPoint, senza altri programmi', free: true, run: async () => {
     const file = await pick('office');
     if (file && await openFile(file)) toast('Documento convertito. Salva per conservare il PDF.');
   } },

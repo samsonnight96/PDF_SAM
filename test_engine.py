@@ -288,10 +288,47 @@ assert len(list(Path(e.to_images(out, 100)["folder"]).glob("*.jpg"))) == 3
 e.to_docx(out / "a.docx")
 from docx import Document
 assert "trenta giorni" in "\n".join(p.text for p in Document(out / "a.docx").paragraphs)
-st = e.open(out / "a.docx")  # giro completo Word -> PDF con LibreOffice
+st = e.open(out / "a.docx")  # giro completo Word -> PDF, senza programmi esterni
 assert "trenta giorni" in e.doc[0].get_text() and st["name"] == "a.pdf" and st["dirty"] and not st["path"]
 e.merge([src, out / "a.docx", out / "scan.png"])
 assert e.doc.page_count >= 7
+import office  # Excel e PowerPoint senza LibreOffice: celle, formati italiani, diapositive
+import io, zipfile
+
+
+def pack(parts):  # un file Office minimo, fatto di pochi XML
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, xml in parts.items():
+            z.writestr(name, xml)
+    return buf.getvalue()
+
+
+R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+REL = lambda t, kind: ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" '
+                       'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/%s" Target="%s"/></Relationships>' % (kind, t))
+xl = office.to_pdf(pack({
+    "xl/workbook.xml": '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" %s><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets></workbook>' % R,
+    "xl/_rels/workbook.xml.rels": REL("worksheets/sheet1.xml", "worksheet"),
+    "xl/worksheets/sheet1.xml": '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">'
+                                '<c r="A1" t="inlineStr"><is><t>Affitto</t></is></c><c r="B1"><v>1300.5</v></c></row></sheetData></worksheet>'}),
+    ".xlsx", out / "caratteri.json")
+assert "Affitto" in xl[0].get_text() and "1300,5" in xl[0].get_text()
+pp = office.to_pdf(pack({
+    "ppt/presentation.xml": '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" %s><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>'
+                            '<p:sldSz cx="9144000" cy="6858000"/></p:presentation>' % R,
+    "ppt/_rels/presentation.xml.rels": REL("slides/slide1.xml", "slide"),
+    "ppt/slides/slide1.xml": '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                             '<p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/>'
+                             '<a:ext cx="9144000" cy="1000000"/></a:xfrm><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/>'
+                             '<a:p><a:r><a:t>Diapositiva di prova</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'}),
+    ".pptx", out / "caratteri.json")
+assert pp.page_count == 1 and round(pp[0].rect.width) == 720 and "Diapositiva di prova" in pp[0].get_text()
+assert pp[0].get_pixmap(clip=fitz.Rect(700, 70, 710, 75)).pixel(0, 0) == (255, 0, 0)  # la forma rossa c'è
+assert office.format_value(1234.5, '#,##0.00 "€"') == "1.234,50 €" and office.format_value(46023, "d mmmm yyyy") == "1 gennaio 2026"
+assert office.format_value(0.256, "0.0%") == "25,6%" and office.format_value(-5, "#,##0;[Red](#,##0)") == "(5)"
+(out / "rotto.docx").write_bytes(b"PK\x03\x04 non un documento")
+fails(e.open, out / "rotto.docx")
 (out / "rotto.xlsx").write_bytes(b"PK\x03\x04 non un foglio")
 fails(e.open, out / "rotto.xlsx")
 assert e.doc.page_count >= 7  # il documento aperto resta

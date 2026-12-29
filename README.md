@@ -25,7 +25,7 @@ Da ora ogni PDF si apre con PDF Sam.
 2. Clicca **Nota** e scrivi.
 3. Clicca **Esporta con note** per creare una copia con le note scritte a lato della pagina.
 
-Per trasformare Word, Excel e PowerPoint in PDF serve anche [LibreOffice](https://it.libreoffice.org/), gratuito.
+Word, Excel e PowerPoint (.docx, .xlsx, .pptx) PDF Sam li trasforma in PDF da solo. Solo per i formati vecchi (.doc, .xls, .ppt) e per quelli di LibreOffice serve [LibreOffice](https://it.libreoffice.org/), gratuito.
 
 ## Per chi sviluppa
 
@@ -33,7 +33,7 @@ Per trasformare Word, Excel e PowerPoint in PDF serve anche [LibreOffice](https:
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe app.py           # avvia
-.\.venv\Scripts\python.exe test_engine.py   # prove del motore (la conversione Word richiede LibreOffice)
+.\.venv\Scripts\python.exe test_engine.py   # prove del motore
 .\crea_installer.ps1                        # crea il Setup: servono pyinstaller e Inno Setup 6
 ```
 

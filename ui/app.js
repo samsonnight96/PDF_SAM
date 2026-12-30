@@ -852,6 +852,36 @@ function trim(canvas, paper) {
   o.getContext('2d').drawImage(canvas, 4 - x0, 4 - y0);
   return o.toDataURL('image/png');
 }
+/* La larghezza voluta sulla pagina viaggia dentro il PNG, nel campo standard della risoluzione (pHYs):
+   così resta con la firma salvata, ed è lo stesso modo dell'app del telefono. */
+const PT_M = 72 / .0254;  // punti in un metro
+const pngBytes = url => Uint8Array.from(atob(url.split(',')[1]), c => c.charCodeAt(0));
+function* pngChunks(b) {
+  const d = new DataView(b.buffer);
+  for (let i = 8; i + 8 <= b.length; i += 12 + d.getUint32(i)) yield [i, String.fromCharCode(...b.subarray(i + 4, i + 8)), 12 + d.getUint32(i)];
+}
+function crc32(b) {
+  let c = ~0;
+  for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c >>> 1 ^ (0xEDB88320 & -(c & 1)); }
+  return ~c >>> 0;
+}
+function signWidth(url) {  // in punti, se la firma ne porta una
+  if (!url.startsWith('data:image/png')) return 0;
+  const b = pngBytes(url), d = new DataView(b.buffer);
+  for (const [i, type] of pngChunks(b)) if (type === 'pHYs' && b[i + 16] === 1) return d.getUint32(16) / d.getUint32(i + 8) * PT_M;
+  return 0;
+}
+function withWidth(url, pt) {
+  const b = pngBytes(url), ppm = Math.round(new DataView(b.buffer).getUint32(16) / pt * PT_M);
+  const c = new Uint8Array(21), v = new DataView(c.buffer);
+  v.setUint32(0, 9); c.set([0x70, 0x48, 0x59, 0x73], 4); v.setUint32(8, ppm); v.setUint32(12, ppm); c[16] = 1;
+  v.setUint32(17, crc32(c.subarray(4, 17)));
+  const parts = [b.subarray(0, 33), c];  // dopo la firma del PNG e l'IHDR
+  for (const [i, type, n] of pngChunks(b)) if (i >= 33 && type !== 'pHYs') parts.push(b.subarray(i, i + n));
+  let s = '';
+  for (const p of parts) for (const x of p) s += String.fromCharCode(x);
+  return 'data:image/png;base64,' + btoa(s);
+}
 async function signature() {
   await flush();
   let chosen = null;
@@ -903,7 +933,8 @@ async function signature() {
         const k = img.naturalWidth / img.clientWidth, [x0, y0, x1, y1] = sel.map(v => Math.round(v * k));
         const c = el('canvas', { width: x1 - x0, height: y1 - y0 });
         c.getContext('2d').drawImage(img, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
-        use(trim(c, true), true);
+        const url = trim(c, true);
+        url ? adjust(url) : use(url);
       } }, 'Usa la firma selezionata');
       let file = null, page = -1, sel = null;
       async function show(n) {
@@ -932,11 +963,42 @@ async function signature() {
       } }, icon(0xE8E5), 'Scegli file'), prev, pager, next, ok), view);
     },
   };
+  async function adjust(src) {  // dopo la foto: girarla, raddrizzarla e scegliere quanto è larga sulla pagina
+    const im = new Image();
+    im.src = src;
+    await im.decode();
+    let quarter = 0, url = src;
+    const view = el('img', { class: 'adjusted', alt: 'Anteprima della firma' }), tiltL = el('span'), sizeL = el('span');
+    const tilt = el('input', { type: 'range', min: -20, max: 20, step: .5, value: 0, 'aria-label': 'Raddrizza' });
+    const size = el('input', { type: 'range', min: 2, max: 14, step: .5, value: 5.5, 'aria-label': 'Larghezza sulla pagina' });
+    const cm = v => String(v).replace('.', ',');
+    const draw = () => {
+      const a = (quarter * 90 + +tilt.value) * Math.PI / 180, w = im.naturalWidth, h = im.naturalHeight, cos = Math.abs(Math.cos(a)), sin = Math.abs(Math.sin(a));
+      const c = el('canvas', { width: Math.ceil(w * cos + h * sin), height: Math.ceil(w * sin + h * cos) }), x = c.getContext('2d');
+      x.translate(c.width / 2, c.height / 2);
+      x.rotate(a);
+      x.drawImage(im, -w / 2, -h / 2);
+      url = trim(c) || src;
+      view.src = url;
+      view.style.width = `${size.value}cm`;  // a grandezza vera sullo schermo
+      tiltL.textContent = `${cm(tilt.value)}°`;
+      sizeL.textContent = `${cm(size.value)} cm`;
+    };
+    tilt.oninput = size.oninput = draw;
+    const turn = (k, t, label) => el('button', { type: 'button', title: t, onclick: () => { quarter += k; draw(); } }, label);
+    area.replaceChildren(el('p', {}, 'Gira o raddrizza la firma e scegli quanto è larga sulla pagina (poi puoi ancora ridimensionarla con le maniglie).'),
+      el('div', { class: 'adjust' }, view),
+      el('div', { class: 'actions row' }, el('b', {}, 'Ruota'), turn(-1, 'Ruota a sinistra', '↺ 90°'), turn(1, 'Ruota a destra', '↻ 90°')),
+      el('label', { class: 'actions row' }, el('b', {}, 'Raddrizza'), tilt, tiltL),
+      el('label', { class: 'actions row' }, el('b', {}, 'Larghezza'), size, sizeL),
+      el('div', { class: 'actions' }, el('button', { type: 'button', class: 'primary', onclick: () => use(withWidth(url, size.value / 2.54 * 72), true) }, 'Salva e usa')));
+    draw();
+  }
   const bar = el('div', { class: 'tabs' }, ...Object.keys(tabs).map(n => el('button', { type: 'button', onclick: () => go(n) }, n)));
   const go = n => { for (const b of bar.children) b.setAttribute('aria-pressed', b.textContent === n); tabs[n](); };
   go('Disegna');
   await form({ title: 'Firma', body: el('div', {}, saved, bar, area), wide: true, hideOk: true });
-  if (chosen) place(chosen, 150);
+  if (chosen) place(chosen, signWidth(chosen) || 150);
 }
 
 // ----------------------------------------------------------- barra strumenti
